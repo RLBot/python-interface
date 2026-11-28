@@ -92,7 +92,7 @@ class Script:
                 e,
             )
             print_exc()
-            sys.exit()
+            sys.exit(1)
 
         self._initialized_script = True
         self._game_interface.send_msg(flat.InitComplete())

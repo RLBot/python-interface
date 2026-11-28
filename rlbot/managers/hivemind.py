@@ -117,7 +117,7 @@ class Hivemind:
                 e,
             )
             print_exc()
-            sys.exit()
+            sys.exit(1)
 
         self._initialized_bot = True
         self._game_interface.send_msg(flat.InitComplete())
