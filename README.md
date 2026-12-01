@@ -16,10 +16,7 @@ The following is how to set up a development environment for this project, not h
 - Install [uv](https://docs.astral.sh/uv/).
 - Create the environment and install the package with development dependencies:
   - `uv sync --dev`
-- Activate the virtual environment when needed:
-  - Windows: `.venv\Scripts\activate`
-  - Linux: `source .venv/bin/activate`
-- Run commands without activating the environment with `uv run`.
+
 - If you are making changes involving the FlatBuffer schema and
   [flatbuffers_python](https://github.com/RLBot/flatbuffers-python),
   also install your local copy of that package in editable mode:
@@ -32,16 +29,7 @@ This project is formatted using [Ruff](https://docs.astral.sh/ruff/formatter/).
 - Sort imports: `uv run ruff check --select I --fix`
 - Format code: `uv run ruff format`
 
-## Updating dependencies
-
-Use uv to change dependencies and update the lock file.
-
-- Add a runtime dependency: `uv add <package>`.
-- Add a development dependency: `uv add --dev <package>`.
-- Remove a dependency: `uv remove <package>`.
-- Update one dependency: `uv lock --upgrade-package <package>`.
-- Update all dependencies: `uv lock --upgrade`.
-- Install the locked dependencies: `uv sync --dev`.
+See the [uv project guide](https://docs.astral.sh/uv/guides/projects/) for dependency management.
 
 ## Testing
 
