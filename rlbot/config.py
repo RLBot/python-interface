@@ -19,7 +19,8 @@ def __enum(table: dict[str, str | Any], key: str, enum: Any, default: int = 0) -
     if not isinstance(v, str):
         raise ConfigParsingException(f"'{key}' has value {v!r}. Expected a string.")
     stripped = v.strip()
-    if stripped != "" and stripped.lstrip("+-").isdigit():
+    # Core uses Enum.TryParse, which accepts numeric strings.
+    if re.fullmatch(r"[+-]?[0-9]+", stripped):
         try:
             return enum(int(stripped))
         except (ValueError, OverflowError) as exc:
@@ -31,9 +32,7 @@ def __enum(table: dict[str, str | Any], key: str, enum: Any, default: int = 0) -
         if name.startswith("_"):
             continue
         member = getattr(enum, name)
-        if callable(member):
-            continue
-        if name.lower() == lowered:
+        if isinstance(member, enum) and name.lower() == lowered:
             return member
     raise ConfigParsingException(f"Invalid value {v!r} for key '{key}'.")
 
@@ -61,15 +60,16 @@ def __bool(table: dict[str, bool | Any], key: str, default: bool = False) -> boo
     raise ConfigParsingException(f"'{key}' has value {v!r}. Expected a bool.")
 
 
-def __int(table: dict[str, int | Any], key: str, default: int = 0) -> int:
-    v = table.get(key, default)
+def __loadout_id(table: dict[str, Any], key: str) -> int:
+    v = table.get(key, 0)
     if isinstance(v, bool) or not isinstance(v, int):
         raise ConfigParsingException(f"'{key}' has value {v!r}. Expected an int.")
-    if not 0 <= v <= 0xFFFFFFFF:
+    if not -(1 << 63) <= v < 1 << 63:
         raise ConfigParsingException(
-            f"'{key}' has value {v!r}. Expected an unsigned 32-bit int."
+            f"'{key}' has value {v!r}. Expected a signed 64-bit int."
         )
-    return v
+    # Core reads a signed TOML integer and casts it to uint.
+    return v & 0xFFFFFFFF
 
 
 def __table(table: dict[str, dict[str, Any] | Any], key: str) -> dict[str, Any]:
@@ -99,9 +99,8 @@ def __team(table: dict[str, Literal["blue", "orange", 0, 1] | Any]) -> int:
             return 0
         if v.lower() == "orange":
             return 1
-    elif isinstance(v, int):
-        if 0 <= v <= 1:
-            return v
+    elif isinstance(v, int) and 0 <= v <= 1:
+        return v
     raise ConfigParsingException(
         f'\'team\' has value {v!r}. Expected a 0, 1, "blue", or "orange".'
     )
@@ -175,6 +174,14 @@ def __abspath(path: Path | str) -> Path:
     return Path(os.path.abspath(path))
 
 
+def __load_toml(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as file:
+            return tomllib.load(file)
+    except (OSError, ValueError) as exc:
+        raise ConfigParsingException(f"Could not load {path}: {exc}") from exc
+
+
 def __match_loadout_override(
     car_table: dict[str, Any], match_dir: Path
 ) -> Path | str | None:
@@ -187,20 +194,12 @@ def __match_loadout_override(
     return match_dir / raw
 
 
-def __auto_save_replay(match_table: dict[str, Any]) -> bool:
-    # Both spellings are accepted. The plural C# reference key wins.
-    if "auto_save_replays" in match_table:
-        return __bool(match_table, "auto_save_replays")
-    return __bool(match_table, "auto_save_replay")
-
-
 def load_match_config(config_path: Path | str) -> flat.MatchConfiguration:
     """
     Reads the match toml file at the provided path and creates the corresponding MatchConfiguration.
     """
     config_path = __abspath(config_path)
-    with open(config_path, "rb") as f:
-        config = tomllib.load(f)
+    config = __load_toml(config_path)
 
     rlbot_table = __table(config, "rlbot")
     match_table = __table(config, "match")
@@ -254,6 +253,8 @@ def load_match_config(config_path: Path | str) -> flat.MatchConfiguration:
                     f"Invalid player type {variant!r} for player {len(players)}."
                 )
         elif variant in ("rlbot", "psyonix"):
+            if loadout_override == "":
+                raise ConfigParsingException(f"'cars[{i}].loadout_file' is empty.")
             # Core uses a Psyonix bot when an RLBot car has no config file.
             skill = __enum(
                 car_table,
@@ -529,7 +530,7 @@ def load_match_config(config_path: Path | str) -> flat.MatchConfiguration:
         ),
         enable_rendering=enable_rendering,
         enable_state_setting=__bool(match_table, "enable_state_setting", True),
-        auto_save_replay=__auto_save_replay(match_table),
+        auto_save_replay=__bool(match_table, "auto_save_replay"),
         freeplay=__bool(match_table, "freeplay"),
     )
 
@@ -544,37 +545,36 @@ def load_player_loadout(path: Path | str, team: int) -> flat.PlayerLoadout:
         )
 
     path = __abspath(path)
-    with open(path, "rb") as f:
-        config = tomllib.load(f)
+    config = __load_toml(path)
 
     table_name = "blue_loadout" if team == 0 else "orange_loadout"
     loadout = __table(config, table_name)
     paint_table = __table(loadout, "paint")
     paint = flat.LoadoutPaint(
-        car_paint_id=__int(paint_table, "car_paint_id"),
-        decal_paint_id=__int(paint_table, "decal_paint_id"),
-        wheels_paint_id=__int(paint_table, "wheels_paint_id"),
-        boost_paint_id=__int(paint_table, "boost_paint_id"),
-        antenna_paint_id=__int(paint_table, "antenna_paint_id"),
-        hat_paint_id=__int(paint_table, "hat_paint_id"),
-        trails_paint_id=__int(paint_table, "trails_paint_id"),
-        goal_explosion_paint_id=__int(paint_table, "goal_explosion_paint_id"),
+        car_paint_id=__loadout_id(paint_table, "car_paint_id"),
+        decal_paint_id=__loadout_id(paint_table, "decal_paint_id"),
+        wheels_paint_id=__loadout_id(paint_table, "wheels_paint_id"),
+        boost_paint_id=__loadout_id(paint_table, "boost_paint_id"),
+        antenna_paint_id=__loadout_id(paint_table, "antenna_paint_id"),
+        hat_paint_id=__loadout_id(paint_table, "hat_paint_id"),
+        trails_paint_id=__loadout_id(paint_table, "trails_paint_id"),
+        goal_explosion_paint_id=__loadout_id(paint_table, "goal_explosion_paint_id"),
     )
 
     return flat.PlayerLoadout(
-        team_color_id=__int(loadout, "team_color_id"),
-        custom_color_id=__int(loadout, "custom_color_id"),
-        car_id=__int(loadout, "car_id"),
-        decal_id=__int(loadout, "decal_id"),
-        wheels_id=__int(loadout, "wheels_id"),
-        boost_id=__int(loadout, "boost_id"),
-        antenna_id=__int(loadout, "antenna_id"),
-        hat_id=__int(loadout, "hat_id"),
-        paint_finish_id=__int(loadout, "paint_finish_id"),
-        custom_finish_id=__int(loadout, "custom_finish_id"),
-        engine_audio_id=__int(loadout, "engine_audio_id"),
-        trails_id=__int(loadout, "trails_id"),
-        goal_explosion_id=__int(loadout, "goal_explosion_id"),
+        team_color_id=__loadout_id(loadout, "team_color_id"),
+        custom_color_id=__loadout_id(loadout, "custom_color_id"),
+        car_id=__loadout_id(loadout, "car_id"),
+        decal_id=__loadout_id(loadout, "decal_id"),
+        wheels_id=__loadout_id(loadout, "wheels_id"),
+        boost_id=__loadout_id(loadout, "boost_id"),
+        antenna_id=__loadout_id(loadout, "antenna_id"),
+        hat_id=__loadout_id(loadout, "hat_id"),
+        paint_finish_id=__loadout_id(loadout, "paint_finish_id"),
+        custom_finish_id=__loadout_id(loadout, "custom_finish_id"),
+        engine_audio_id=__loadout_id(loadout, "engine_audio_id"),
+        trails_id=__loadout_id(loadout, "trails_id"),
+        goal_explosion_id=__loadout_id(loadout, "goal_explosion_id"),
         loadout_paint=paint,
     )
 
@@ -591,8 +591,7 @@ def load_player_config(
     creates a `PlayerConfiguration` of the given type for the given team.
     """
     path = __abspath(path)
-    with open(path, "rb") as f:
-        config = tomllib.load(f)
+    config = __load_toml(path)
 
     settings = __table(config, "settings")
 
@@ -604,10 +603,9 @@ def load_player_config(
 
     if loadout_override is None:
         settings_loadout = __opt_str(settings, "loadout_file")
-        if settings_loadout is None or settings_loadout == "":
-            loadout_path = None
-        else:
-            loadout_path = path.parent / settings_loadout
+        loadout_path = (
+            None if settings_loadout is None else path.parent / settings_loadout
+        )
     elif loadout_override == "":
         # Empty string suppresses the loadout.
         loadout_path = None
@@ -653,22 +651,21 @@ def load_psyonix_config(
             loadout_path = loadout_override
     else:
         path = __abspath(path)
-        with open(path, "rb") as f:
-            config = tomllib.load(f)
+        config = __load_toml(path)
 
         skill_level = __enum(
             config, "skill", flat.PsyonixSkill, int(flat.PsyonixSkill.AllStar)
         )
         settings = __table(config, "settings")
+        __str(settings, "root_dir")
 
         name = name_override if name_override is not None else __str(settings, "name")
 
         if loadout_override is None:
             settings_loadout = __opt_str(settings, "loadout_file")
-            if settings_loadout is None or settings_loadout == "":
-                loadout_path = None
-            else:
-                loadout_path = path.parent / settings_loadout
+            loadout_path = (
+                None if settings_loadout is None else path.parent / settings_loadout
+            )
         elif loadout_override == "":
             # Empty string suppresses the loadout.
             loadout_path = None
@@ -704,8 +701,7 @@ def load_script_config(
     Reads the script toml file at the provided path and creates a `ScriptConfiguration` from it.
     """
     path = __abspath(path)
-    with open(path, "rb") as f:
-        config = tomllib.load(f)
+    config = __load_toml(path)
 
     settings = __table(config, "settings")
 
