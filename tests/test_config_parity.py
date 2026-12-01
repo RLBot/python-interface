@@ -193,16 +193,8 @@ class TestMatchDefaultsKeysRendering:
         assert m.freeplay
         assert m.auto_save_replay
 
-    def test_plural_auto_save_replays_enables_saving(self, tmp_path: Path):
+    def test_plural_auto_save_replays_is_ignored(self, tmp_path: Path):
         p = write(tmp_path / "m.toml", "[match]\nauto_save_replays = true\n")
-        m = load_match_config(p)
-        assert m.auto_save_replay
-
-    def test_plural_auto_save_replays_wins_over_singular(self, tmp_path: Path):
-        p = write(
-            tmp_path / "m.toml",
-            "[match]\nauto_save_replay = true\nauto_save_replays = false\n",
-        )
         m = load_match_config(p)
         assert not m.auto_save_replay
 
@@ -583,6 +575,23 @@ class TestLoadoutOverrideAndPathAnchoring:
         variety = m.player_configurations[0].variety
         assert _custom(variety).loadout is None
 
+    @pytest.mark.parametrize("variant", ["RLBot", "Psyonix"])
+    def test_empty_loadout_file_in_agent_settings_is_invalid(
+        self, tmp_path: Path, variant: str
+    ):
+        write(tmp_path / "bot.toml", '[settings]\nloadout_file = ""\n')
+        path = write(
+            tmp_path / "m.toml",
+            f'[[cars]]\ntype = "{variant}"\nconfig_file = "bot.toml"\n',
+        )
+        with pytest.raises(ConfigParsingException):
+            load_match_config(path)
+
+    def test_empty_override_without_linked_config_is_invalid(self, tmp_path: Path):
+        path = write(tmp_path / "m.toml", '[[cars]]\nloadout_file = ""\n')
+        with pytest.raises(ConfigParsingException, match="loadout_file"):
+            load_match_config(path)
+
     def test_override_anchored_at_match_dir(self, tmp_path: Path):
         bot_dir = tmp_path / "bots"
         bot_dir.mkdir()
@@ -865,15 +874,14 @@ class TestTypeValidation:
         with pytest.raises(ConfigParsingException):
             load_match_config(p)
 
-    def test_integer_enum_value_raises(self, tmp_path: Path):
-        p = write(tmp_path / "m.toml", "[match]\ngame_mode = 1\n")
-        with pytest.raises(ConfigParsingException):
-            load_match_config(p)
+    def test_enum_names_ignore_case_and_surrounding_whitespace(self, tmp_path: Path):
+        path = write(tmp_path / "m.toml", '[match]\ngame_mode = " hOoPs "\n')
+        assert load_match_config(path).game_mode == flat.GameMode.Hoops
 
-    @pytest.mark.parametrize("value", ["-1", "999"])
-    def test_out_of_range_numeric_enum_raises(self, tmp_path: Path, value: str):
-        path = write(tmp_path / "m.toml", f'[mutators]\nseries_length = "{value}"\n')
-        with pytest.raises(ConfigParsingException, match="series_length"):
+    @pytest.mark.parametrize("value", ['"1"', '"255"', '"Hoops, Dropshot"', "1"])
+    def test_enum_requires_a_single_declared_name(self, tmp_path: Path, value: str):
+        path = write(tmp_path / "m.toml", f"[match]\ngame_mode = {value}\n")
+        with pytest.raises(ConfigParsingException, match="game_mode"):
             load_match_config(path)
 
     def test_non_list_cars_raises(self, tmp_path: Path):
@@ -895,21 +903,26 @@ class TestTypeValidation:
         with pytest.raises(ConfigParsingException):
             load_match_config(p)
 
-    def test_loadout_unsigned_id_range_raises(self, tmp_path: Path):
-        p = write(
+    def test_loadout_ids_cast_to_unsigned_32_bit_like_core(self, tmp_path: Path):
+        path = write(
             tmp_path / "loadout.toml",
-            "[blue_loadout]\nteam_color_id = -1\n[orange_loadout]\nteam_color_id = 1\n",
+            "[blue_loadout]\ncar_id = -1\n"
+            "[blue_loadout.paint]\ncar_paint_id = 4294967296\n",
         )
-        with pytest.raises(ConfigParsingException):
-            load_player_loadout(p, 0)
+        loadout = load_player_loadout(path, 0)
+        assert loadout.car_id == 4294967295
+        assert loadout.loadout_paint is not None
+        assert loadout.loadout_paint.car_paint_id == 0
 
-        p = write(
-            tmp_path / "loadout.toml",
-            "[blue_loadout]\nteam_color_id = 4294967296\n"
-            "[orange_loadout]\nteam_color_id = 1\n",
-        )
-        with pytest.raises(ConfigParsingException):
-            load_player_loadout(p, 0)
+    @pytest.mark.parametrize("malformed_file", [False, True])
+    def test_linked_toml_file_errors_are_config_errors(
+        self, tmp_path: Path, malformed_file: bool
+    ):
+        path = write(tmp_path / "m.toml", '[[cars]]\nconfig_file = "bot.toml"\n')
+        if malformed_file:
+            write(tmp_path / "bot.toml", "[settings\n")
+        with pytest.raises(ConfigParsingException, match=r"bot\.toml"):
+            load_match_config(path)
 
 
 class TestPaintBehavior:

@@ -18,16 +18,7 @@ def __enum(table: dict[str, str | Any], key: str, enum: Any, default: int = 0) -
     v = table[key]
     if not isinstance(v, str):
         raise ConfigParsingException(f"'{key}' has value {v!r}. Expected a string.")
-    stripped = v.strip()
-    # Core uses Enum.TryParse, which accepts numeric strings.
-    if re.fullmatch(r"[+-]?[0-9]+", stripped):
-        try:
-            return enum(int(stripped))
-        except (ValueError, OverflowError) as exc:
-            raise ConfigParsingException(
-                f"Invalid value {v!r} for key '{key}'."
-            ) from exc
-    lowered = stripped.lower()
+    lowered = v.strip().lower()
     for name in dir(enum):
         if name.startswith("_"):
             continue
